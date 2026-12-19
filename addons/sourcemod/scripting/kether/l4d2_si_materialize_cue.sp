@@ -7,7 +7,9 @@
  * survivors. The class "Alert" vocal and the survivors' spawn music only play in
  * CTerrorPlayer::Spawn for non-ghost spawns (bots, tank). After materializing, the first
  * UpdateZombieSounds call usually plays the class idle vocal (*_lurk_*, 85 dB, CHAN_VOICE),
- * depending on the SI's class state; hunters and jockeys get nothing.
+ * depending on the SI's class state; hunters get nothing. A jockey is the exception: its laugh comes
+ * from CTerrorPlayer::UpdateLeap (JockeyZombie.Recognize, 105 dB), on the first tick after it
+ * materializes, because MaterializeFromGhost does not touch the vocalize timer.
  * Every sound, the game's and SourceMod's alike, is sent unreliably: it rides in one snapshot
  * and is gone if that packet is lost.
  *
@@ -18,12 +20,29 @@
  *    2000 / attenuation units (CPASAttenuationFilter), so a spawn behind walls in another part of
  *    the map may reach nobody. With sm_si_materialize_cue_relay_everyone 1 it goes to every player,
  *    like the plugin's own cue; distance still makes it quieter on the client.
- *  - if the game stays silent for sm_si_materialize_cue_delay seconds, the plugin plays its own
- *    class cue instead (reliably when possible), and a late duplicate idle vocal from the game is
- *    blocked for sm_si_materialize_cue_guard seconds.
- *  - boomer: MaterializeFromGhost itself starts BoomerZombie.Gurgle (CHAN_VOICE), and the groan from
- *    the same tick's PostThink replaces it on that channel before anyone hears it. The relayed groan
- *    arrives one tick later, so the gurgle is dropped instead of playing alone for that tick.
+ *    sm_si_materialize_cue_relay_level evens out the classes the game left quiet (Boomer 85 dB
+ *    against Jockey 105) and sm_si_materialize_cue_relay_channel moves the vocal off CHAN_VOICE,
+ *    where the SI's next vocal would cut it short. Mix groups are matched by sample path
+ *    (player/jockey/... is PZJockey in scripts/soundmixers.txt), so a mix layer that ducks the SI
+ *    groups, such as the adrenaline layer, still applies: the level is what compensates for it.
+ *  - classes in sm_si_materialize_cue_own_classes (all by default) don't use the game's vocal: the
+ *    plugin's own class cue goes out on the frame after materializing, and the game's idle vocals are
+ *    dropped for sm_si_materialize_cue_guard seconds so the spawn isn't heard twice. The guard is short
+ *    on purpose: in a week of logs a 1.5 s guard removed the charger's SpotPrey roar (0.3-1.3 s after
+ *    the spawn) in a third of its spawns, often leaving a half-second grunt as the only sound.
+ *  - the other classes: if the game stays silent for sm_si_materialize_cue_delay seconds, the plugin
+ *    plays its own class cue instead, with the same guard.
+ *  - the own cue goes out on CHAN_STATIC. The client (engine.dll, SND_PickDynamicChannel) has 64
+ *    dynamic channels; when they are full it replaces a playing sound that isn't on CHAN_VOICE or
+ *    CHAN_STREAM, and CHAN_AUTO is fair game. It also throws away a dynamic sound that is inaudible in
+ *    its first instant. CHAN_STATIC sounds use a separate pool, are never replaced, skip that check,
+ *    and still follow the SI. They don't cut the SI's CHAN_VOICE vocals either.
+ *  - the own cue is verified: the sound hook has to see te_reliable_sound emit it, otherwise it is
+ *    played with EmitSoundToAll. The log shows the recipients the engine really got.
+ *  - boomer: MaterializeFromGhost itself starts BoomerZombie.Gurgle, a loop on CHAN_VOICE. With the own
+ *    cue it is left alone: it plays next to the cue and keeps the boomer audible until its next vocal.
+ *    With a relayed groan it is dropped, because the groan replaces it on that channel in the same tick
+ *    and the relay arrives one tick later.
  *  - a relay is dropped if the SI died, respawned or became a ghost again before it went out.
  * Without te_reliable_sound (Tickrate Enabler missing/old) the game's vocal is left alone and the
  * cue falls back to EmitSoundToAll (unreliable).
@@ -36,7 +55,7 @@
 #include <sdktools>
 #include <left4dhooks>
 
-#define PLUGIN_VERSION "2.2.0"
+#define PLUGIN_VERSION "2.5.0"
 
 #define TEAM_SURVIVOR 2
 #define TEAM_INFECTED 3
@@ -70,17 +89,29 @@ ConVar g_CvarReliable;
 ConVar g_CvarSource;
 ConVar g_CvarGuard;
 ConVar g_CvarRelayEveryone;
+ConVar g_CvarRelayLevel;
+ConVar g_CvarRelayChannel;
+ConVar g_CvarOwnClasses;
 ConVar g_CvarDebug;
 
 bool g_bWaitingForVanilla[MAXPLAYERS + 1];	// spawn decision still open
-bool g_bOwnCuePlayed[MAXPLAYERS + 1];		// our cue played: block a late duplicate idle vocal
+bool g_bOwnCueIsSpawnSound[MAXPLAYERS + 1];	// our cue is the spawn sound: drop the game's idle vocals during the guard
 bool g_bMaterializing[MAXPLAYERS + 1];		// boomer inside MaterializeFromGhost: drop its gurgle
 int g_iSpawnSerial[MAXPLAYERS + 1];			// invalidates timers and relays of an older spawn
 float g_flMaterializedAt[MAXPLAYERS + 1];
 float g_flMaterializingAt[MAXPLAYERS + 1];
 float g_flLastSpawnCueAt[MAXPLAYERS + 1];
 
+// The own cue being emitted right now: lets the sound hook recognize it and confirm it went out.
+bool g_bEmittingCue;
+bool g_bCueSeen;
+int g_iCueRecipients;
+char g_sEmittingCue[PLATFORM_MAX_PATH];
+
 char g_sLogPath[PLATFORM_MAX_PATH];
+
+// Cue samples: about a second or longer and loud from the start. Left out on purpose: charger_lurk_16
+// (0.5 s) and _06, and the ones with a quiet first second: male_boomer_lurk_02/03/05, smoker_alert_01/02/03.
 
 stock const char g_sJockeyCue[][] = {
 	"player/jockey/voice/alert/jockey_02.wav",
@@ -98,26 +129,27 @@ stock const char g_sSpitterCue[][] = {
 
 stock const char g_sBoomerCue[][] = {
 	"player/boomer/voice/idle/male_boomer_lurk_01.wav",
-	"player/boomer/voice/idle/male_boomer_lurk_02.wav",
-	"player/boomer/voice/idle/male_boomer_lurk_03.wav",
 	"player/boomer/voice/idle/male_boomer_lurk_04.wav",
-	"player/boomer/voice/idle/male_boomer_lurk_05.wav",
+	"player/boomer/voice/idle/male_boomer_lurk_06.wav",
+	"player/boomer/voice/idle/male_boomer_lurk_12.wav",
+	"player/boomer/voice/idle/male_boomer_lurk_13.wav",
+	"player/boomer/voice/idle/male_boomer_lurk_14.wav",
 };
 
 stock const char g_sChargerCue[][] = {
 	"player/charger/voice/alert/charger_alert_01.wav",
 	"player/charger/voice/alert/charger_alert_02.wav",
-	"player/charger/voice/idle/charger_lurk_16.wav",
-	"player/charger/voice/idle/charger_lurk_06.wav",
+	"player/charger/voice/idle/charger_spotprey_01.wav",
+	"player/charger/voice/idle/charger_spotprey_02.wav",
+	"player/charger/voice/idle/charger_spotprey_03.wav",
 };
 
 stock const char g_sSmokerCue[][] = {
-	"player/smoker/voice/alert/smoker_alert_01.wav",
-	"player/smoker/voice/alert/smoker_alert_02.wav",
-	"player/smoker/voice/alert/smoker_alert_03.wav",
 	"player/smoker/voice/alert/smoker_alert_04.wav",
 	"player/smoker/voice/alert/smoker_alert_05.wav",
 	"player/smoker/voice/alert/smoker_alert_06.wav",
+	"player/smoker/voice/idle/smoker_spotprey_09.wav",
+	"player/smoker/voice/idle/smoker_spotprey_13.wav",
 };
 
 public Plugin myinfo = {
@@ -131,22 +163,28 @@ public Plugin myinfo = {
 public void OnPluginStart() {
 	g_CvarEnable   = CreateConVar("sm_si_materialize_cue", "1",
 		"Enable SI materialize spawn sounds (0=off, 1=on).", _, true, 0.0, true, 1.0);
-	g_CvarChannel  = CreateConVar("sm_si_materialize_cue_channel", "0",
-		"Sound channel of the plugin's own cue: 0=AUTO (recommended), 2=VOICE, 6=STATIC.", _, true, 0.0, true, 7.0);
+	g_CvarChannel  = CreateConVar("sm_si_materialize_cue_channel", "6",
+		"Sound channel of the plugin's own cue: 6=STATIC (recommended, the client never drops it for another sound), 0=AUTO, 2=VOICE.", _, true, 0.0, true, 7.0);
 	g_CvarLevel    = CreateConVar("sm_si_materialize_cue_level", "110",
 		"Sound level (dB) of the plugin's own cue. The game's vocals keep their own level.", _, true, 60.0, true, 120.0);
 	g_CvarClasses  = CreateConVar("sm_si_materialize_cue_classes", "59",
 		"Bitmask: 1=Smoker, 2=Boomer, 8=Spitter, 16=Jockey, 32=Charger (4=Hunter and 64=Tank are always ignored).", _, true, 0.0, true, 127.0);
 	g_CvarDelay    = CreateConVar("sm_si_materialize_cue_delay", "0.18",
-		"Seconds after materializing to wait for the game's own spawn vocal before playing the plugin's cue.", _, true, 0.0, true, 1.0);
+		"Seconds after materializing to wait for the game's own spawn vocal before playing the plugin's cue. Only for classes not in _own_classes; those get the cue on the next frame.", _, true, 0.0, true, 1.0);
 	g_CvarReliable = CreateConVar("sm_si_materialize_cue_reliable", "1",
 		"Send spawn sounds reliably through Tickrate Enabler's te_reliable_sound when it exists (0=never).", _, true, 0.0, true, 1.0);
 	g_CvarSource   = CreateConVar("sm_si_materialize_cue_source", "0",
 		"Source of the plugin's own cue: 0=the SI (moves with it), 1=the world at the SI's position.", _, true, 0.0, true, 1.0);
-	g_CvarGuard    = CreateConVar("sm_si_materialize_cue_guard", "1.5",
-		"After the plugin's own cue, block one late idle vocal from the game for this many seconds after materializing (no double spawn sound).", _, true, 0.0, true, 5.0);
+	g_CvarGuard    = CreateConVar("sm_si_materialize_cue_guard", "0.4",
+		"With the plugin's own cue, drop the game's idle vocals for this many seconds after materializing (no double spawn sound). Keep it short: later vocals are what keeps the SI audible.", _, true, 0.0, true, 5.0);
 	g_CvarRelayEveryone = CreateConVar("sm_si_materialize_cue_relay_everyone", "1",
 		"Who gets the game's own spawn vocal: 0=only the players the game picked (PAS + range), 1=every player, like the plugin's own cue.", _, true, 0.0, true, 1.0);
+	g_CvarRelayLevel = CreateConVar("sm_si_materialize_cue_relay_level", "105",
+		"Sound level (dB) of the game's own spawn vocal: -1=keep the game's own (Jockey 105, Charger/Smoker 95, Boomer 85), 51-180=force this level. The level becomes attenuation 20/(dB-50), which gives a radius of 100*(dB-50) units: 3500 at 85 dB, 5500 at 105, 13000 at 180. 50 or less falls back to attenuation 4.0 (500 u), so it carries less, not more.", _, true, -1.0, true, 180.0);
+	g_CvarRelayChannel = CreateConVar("sm_si_materialize_cue_relay_channel", "-1",
+		"Sound channel of the game's own spawn vocal: -1=keep the game's own (VOICE, where the SI's next vocal cuts the spawn sound short), 0=AUTO, 6=STATIC.", _, true, -1.0, true, 7.0);
+	g_CvarOwnClasses = CreateConVar("sm_si_materialize_cue_own_classes", "59",
+		"Classes whose spawn-time vocal from the game is dropped so the plugin's own cue is the spawn sound: one known sample per class, at _level dB, on _channel, to every player. Same bitmask as _classes, 59=all of them by default, because what the game plays at a spawn is an ordinary idle line whose level, channel and timing differ per class and which can be missing entirely. 0=always prefer the game's own vocal (relayed).", _, true, 0.0, true, 127.0);
 	g_CvarDebug   = CreateConVar("sm_si_materialize_cue_debug", "0",
 		"Log every spawn sound decision to logs/l4d2_si_materialize_cue.log (0=off, 1=on).", _, true, 0.0, true, 1.0);
 
@@ -181,21 +219,28 @@ void Event_PlayerDeath(Event event, const char[] name, bool dontBroadcast) {
 
 void ResetClient(int client) {
 	g_bWaitingForVanilla[client] = false;
-	g_bOwnCuePlayed[client] = false;
+	g_bOwnCueIsSpawnSound[client] = false;
 	g_bMaterializing[client] = false;
 	g_iSpawnSerial[client]++;
-	g_flMaterializedAt[client] = 0.0;
 	g_flLastSpawnCueAt[client] = 0.0;
 }
 
-// Arms the gurgle drop: BoomerZombie.Gurgle is emitted inside MaterializeFromGhost, before the post forward.
+// Back to ghost: the next materialize is a new spawn, whatever the cooldown says.
+public void L4D_OnEnterGhostState(int client) {
+	if (client >= 1 && client <= MaxClients) {
+		ResetClient(client);
+	}
+}
+
+// Arms the gurgle drop (relayed groan only, the own cue doesn't use the gurgle's channel): BoomerZombie.Gurgle is emitted inside MaterializeFromGhost, before the post forward.
 public Action L4D_OnMaterializeFromGhostPre(int client) {
 	if (client < 1 || client > MaxClients) {
 		return Plugin_Continue;
 	}
 	g_bMaterializing[client] = g_CvarEnable.BoolValue && IsClientInGame(client)
 		&& GetClientTeam(client) == TEAM_INFECTED
-		&& GetEntProp(client, Prop_Send, "m_zombieClass") == ZC_BOOMER && IsClassEnabled(ZC_BOOMER);
+		&& GetEntProp(client, Prop_Send, "m_zombieClass") == ZC_BOOMER && IsClassEnabled(ZC_BOOMER)
+		&& !IsOwnCueClass(ZC_BOOMER);
 	g_flMaterializingAt[client] = GetGameTime();
 	return Plugin_Continue;
 }
@@ -224,14 +269,25 @@ public void L4D_OnMaterializeFromGhost(int client) {
 
 	float now = GetGameTime();
 	if (g_flLastSpawnCueAt[client] > 0.0 && now - g_flLastSpawnCueAt[client] < SPAWN_CUE_COOLDOWN) {
+		LogDecision(client, "skipped (cooldown)", "-", -1);
 		return;
 	}
 
 	g_iSpawnSerial[client]++;
-	g_bWaitingForVanilla[client] = true;
-	g_bOwnCuePlayed[client] = false;
+	bool ownCue = IsOwnCueClass(zombieClass);
+	g_bWaitingForVanilla[client] = !ownCue;
+	g_bOwnCueIsSpawnSound[client] = ownCue;
 	g_flMaterializedAt[client] = now;
 	g_flLastSpawnCueAt[client] = now;
+
+	if (ownCue) {
+		// Nothing to wait for. Next frame, so the SI's new state is already on its way to the clients.
+		DataPack framePack = new DataPack();
+		framePack.WriteCell(GetClientUserId(client));
+		framePack.WriteCell(g_iSpawnSerial[client]);
+		RequestFrame(Frame_PlayOwnCue, framePack);
+		return;
+	}
 
 	float delay = g_CvarDelay.FloatValue;
 	if (delay < MIN_VANILLA_WAIT) {
@@ -271,6 +327,27 @@ bool IsRelayable(int channel, int level, float volume, int pitch, int flags) {
 		&& flags >= 0;
 }
 
+// Sound level the relayed spawn vocal goes out at. The classes are not equally loud in the game
+// (Jockey 105 dB, Charger/Smoker 95, Boomer 85), and with relay_everyone the client's own distance
+// attenuation, not the server's filter, is what makes the quiet ones inaudible. CBaseEntity::EmitSound
+// turns the level into attenuation 4.0 for 50 dB or less and 20/(dB-50) above that, and
+// CPASAttenuationFilter sends the sound within 2000/attenuation units: 500 u up to 50 dB, then
+// 100*(dB-50), i.e. 3500 u at 85 dB against 5500 u at 105 dB. A low level is therefore not a way to
+// make the sound carry everywhere; it carries less.
+int RelayLevel(int gameLevel) {
+	int forced = g_CvarRelayLevel.IntValue;
+	return forced < 0 ? gameLevel : forced;
+}
+
+// Channel the relayed spawn vocal goes out on. The game uses CHAN_VOICE, and a later sound on that
+// same channel of the same SI (a pain sound, the next idle line, the forced laugh of
+// l4d2_unsilent_jockey) replaces it, so the spawn sound can be cut off mid-sample. Another channel
+// lets it play to the end, at the cost of overlapping with those sounds.
+int RelayChannel(int gameChannel) {
+	int forced = g_CvarRelayChannel.IntValue;
+	return forced < 0 ? gameChannel : forced;
+}
+
 // Every player who should hear sounds: humans and SourceTV, not bots.
 int FillEveryone(int clients[MAXPLAYERS]) {
 	int count = 0;
@@ -286,6 +363,28 @@ bool IsVoiceSample(const char[] sample) {
 	return StrContains(sample, "/voice/", false) != -1;
 }
 
+// Classes where the plugin's own cue replaces the game's spawn-time vocal instead of relaying it.
+bool IsOwnCueClass(int zombieClass) {
+	int mask = g_CvarOwnClasses.IntValue;
+
+	switch (zombieClass) {
+		case ZC_SMOKER:  return (mask & CUE_SMOKER) != 0;
+		case ZC_BOOMER:  return (mask & CUE_BOOMER) != 0;
+		case ZC_SPITTER: return (mask & CUE_SPITTER) != 0;
+		case ZC_JOCKEY:  return (mask & CUE_JOCKEY) != 0;
+		case ZC_CHARGER: return (mask & CUE_CHARGER) != 0;
+	}
+
+	return false;
+}
+
+// The vocals the game uses as a spawn sound: the class idle line (the *_lurk_* lines, the jockey's
+// Recognize laugh) and the Alert line. Pain, attack and death vocals are never a spawn sound, so they
+// are left alone even while the spawn decision is still open.
+bool IsSpawnVocal(const char[] sample) {
+	return IsIdleVocal(sample) || StrContains(sample, "/voice/alert/", false) != -1;
+}
+
 bool IsIdleVocal(const char[] sample) {
 	return StrContains(sample, "/voice/idle/", false) != -1
 		|| StrContains(sample, "lurk", false) != -1
@@ -296,10 +395,15 @@ Action SoundHook_SpawnVocal(int clients[MAXPLAYERS], int &numClients, char sampl
 	int &entity, int &channel, float &volume, int &level, int &pitch, int &flags,
 	char soundEntry[PLATFORM_MAX_PATH], int &seed)
 {
+	if (g_bEmittingCue && StrEqual(sample, g_sEmittingCue, false)) {
+		g_bCueSeen = true;
+		g_iCueRecipients = numClients;
+		return Plugin_Continue;
+	}
 	if (entity < 1 || entity > MaxClients) {
 		return Plugin_Continue;
 	}
-	if (!g_bWaitingForVanilla[entity] && !g_bOwnCuePlayed[entity] && !g_bMaterializing[entity]) {
+	if (!g_bWaitingForVanilla[entity] && !g_bOwnCueIsSpawnSound[entity] && !g_bMaterializing[entity]) {
 		return Plugin_Continue;
 	}
 	if (!IsClientInGame(entity) || GetClientTeam(entity) != TEAM_INFECTED || !IsVoiceSample(sample)) {
@@ -319,17 +423,24 @@ Action SoundHook_SpawnVocal(int clients[MAXPLAYERS], int &numClients, char sampl
 	}
 
 	if (g_bWaitingForVanilla[entity]) {
+		// A pain / attack / death vocal is not the spawn sound: leave it alone, keep waiting.
+		if (!IsSpawnVocal(sample)) {
+			return Plugin_Continue;
+		}
+
 		// The game's own spawn-time vocal: this is the spawn sound, nothing else will be added.
 		g_bWaitingForVanilla[entity] = false;
 		bool everyone = g_CvarRelayEveryone.BoolValue;
+		int outLevel = RelayLevel(level);
+		int outChannel = RelayChannel(channel);
 
 		// numClients in the log is always the game's own pick, so PAS / range cuts stay visible.
-		if ((everyone || numClients > 0) && ReliableSoundAvailable() && IsRelayable(channel, level, volume, pitch, flags)) {
+		if ((everyone || numClients > 0) && ReliableSoundAvailable() && IsRelayable(outChannel, outLevel, volume, pitch, flags)) {
 			DataPack pack = new DataPack();
 			pack.WriteCell(GetClientUserId(entity));
 			pack.WriteCell(g_iSpawnSerial[entity]);
-			pack.WriteCell(channel);
-			pack.WriteCell(level);
+			pack.WriteCell(outChannel);
+			pack.WriteCell(outLevel);
 			pack.WriteFloat(volume);
 			pack.WriteCell(pitch);
 			pack.WriteCell(flags);
@@ -349,6 +460,15 @@ Action SoundHook_SpawnVocal(int clients[MAXPLAYERS], int &numClients, char sampl
 			// No te_reliable_sound: still send it to every player, the normal (unreliable) way.
 			LogDecision(entity, "vanilla to everyone (unreliable)", sample, numClients);
 			numClients = FillEveryone(clients);
+			level = outLevel;
+			channel = outChannel;
+			return Plugin_Changed;
+		}
+
+		if (outLevel != level || outChannel != channel) {
+			LogDecision(entity, "vanilla (unreliable, level/channel forced)", sample, numClients);
+			level = outLevel;
+			channel = outChannel;
 			return Plugin_Changed;
 		}
 
@@ -356,14 +476,18 @@ Action SoundHook_SpawnVocal(int clients[MAXPLAYERS], int &numClients, char sampl
 		return Plugin_Continue;
 	}
 
-	if (!g_bOwnCuePlayed[entity]) {
+	if (!g_bOwnCueIsSpawnSound[entity]) {
 		return Plugin_Continue;
 	}
 
-	// Our own cue was the spawn sound: drop one late idle vocal so the spawn isn't heard twice.
-	g_bOwnCuePlayed[entity] = false;
-	if (GetGameTime() - g_flMaterializedAt[entity] <= g_CvarGuard.FloatValue && IsIdleVocal(sample)) {
-		LogDecision(entity, "blocked late duplicate", sample, numClients);
+	// Our own cue is the spawn sound: drop the game's idle vocals for a moment so the spawn isn't heard
+	// twice. Pain / attack / death vocals and the boomer's gurgle loop always pass.
+	if (GetGameTime() - g_flMaterializedAt[entity] > g_CvarGuard.FloatValue) {
+		g_bOwnCueIsSpawnSound[entity] = false;
+		return Plugin_Continue;
+	}
+	if (IsSpawnVocal(sample) && StrContains(sample, "indigestion", false) == -1) {
+		LogDecision(entity, "dropped game vocal (guard)", sample, numClients);
 		return Plugin_Stop;
 	}
 	return Plugin_Continue;
@@ -430,20 +554,36 @@ Action Timer_PlayOwnCue(Handle timer, DataPack pack) {
 		return Plugin_Stop; // the game vocalized (relayed), or a newer spawn / death happened
 	}
 	g_bWaitingForVanilla[client] = false;
+	g_bOwnCueIsSpawnSound[client] = true;
+	PlayOwnCue(client);
+	return Plugin_Stop;
+}
 
-	if (!IsClientInGame(client) || !IsPlayerAlive(client) || GetClientTeam(client) != TEAM_INFECTED
-		|| GetEntProp(client, Prop_Send, "m_isGhost")) {
-		return Plugin_Stop;
+void Frame_PlayOwnCue(any data) {
+	DataPack pack = view_as<DataPack>(data);
+	pack.Reset();
+	int client = GetClientOfUserId(pack.ReadCell());
+	int serial = pack.ReadCell();
+	delete pack;
+
+	if (client > 0 && serial == g_iSpawnSerial[client]) {
+		PlayOwnCue(client);
 	}
+}
 
-	int zombieClass = GetEntProp(client, Prop_Send, "m_zombieClass");
-	if (zombieClass == ZC_HUNTER || !IsClassEnabled(zombieClass)) {
-		return Plugin_Stop;
+void PlayOwnCue(int client) {
+	if (!IsClientInGame(client)) {
+		return;
+	}
+	if (!IsPlayerAlive(client) || GetClientTeam(client) != TEAM_INFECTED || GetEntProp(client, Prop_Send, "m_isGhost")) {
+		LogDecision(client, "skipped (dead, ghost or not infected)", "-", -1);
+		return;
 	}
 
 	char sound[PLATFORM_MAX_PATH];
-	if (!PickCueSound(zombieClass, sound, sizeof(sound))) {
-		return Plugin_Stop;
+	if (!PickCueSound(GetEntProp(client, Prop_Send, "m_zombieClass"), sound, sizeof(sound))) {
+		LogDecision(client, "skipped (no cue for this class)", "-", -1);
+		return;
 	}
 
 	int channel = g_CvarChannel.IntValue;
@@ -451,8 +591,14 @@ Action Timer_PlayOwnCue(Handle timer, DataPack pack) {
 	float origin[3];
 	GetClientAbsOrigin(client, origin);
 	bool fromWorld = g_CvarSource.IntValue == 1;
+	bool reliable = ReliableSoundAvailable();
 
-	if (ReliableSoundAvailable()) {
+	strcopy(g_sEmittingCue, sizeof(g_sEmittingCue), sound);
+	g_bCueSeen = false;
+	g_iCueRecipients = 0;
+	g_bEmittingCue = true;
+
+	if (reliable) {
 		if (fromWorld) {
 			ServerCommand("%s 0 %d %d 1.0 100 0 %.1f,%.1f,%.1f \"%s\"", RELIABLE_SOUND_COMMAND,
 				channel, level, origin[0], origin[1], origin[2], sound);
@@ -460,15 +606,22 @@ Action Timer_PlayOwnCue(Handle timer, DataPack pack) {
 			ServerCommand("%s %d %d %d 1.0 100 0 - \"%s\"", RELIABLE_SOUND_COMMAND, client, channel, level, sound);
 		}
 		ServerExecute();
-		LogDecision(client, fromWorld ? "own cue (reliable, world)" : "own cue (reliable)", sound, -1);
-	} else {
-		EmitSoundToAll(sound, fromWorld ? SOUND_FROM_WORLD : client, channel, level, SND_NOFLAGS, 1.0, 100, -1, origin);
-		LogDecision(client, "own cue (unreliable)", sound, -1);
 	}
 
-	// Set after emitting: our own cue passes through the sound hook while it is played.
-	g_bOwnCuePlayed[client] = g_CvarGuard.FloatValue > 0.0;
-	return Plugin_Stop;
+	bool sentReliably = g_bCueSeen;
+	if (!sentReliably) {
+		// No te_reliable_sound, or it refused (it only prints a warning to the server console).
+		EmitSoundToAll(sound, fromWorld ? SOUND_FROM_WORLD : client, channel, level, SND_NOFLAGS, 1.0, 100, -1, origin);
+	}
+	g_bEmittingCue = false;
+
+	if (sentReliably) {
+		LogDecision(client, fromWorld ? "own cue (reliable, world)" : "own cue (reliable)", sound, g_iCueRecipients);
+	} else if (!g_bCueSeen) {
+		LogDecision(client, "own cue FAILED (no emit seen)", sound, 0);
+	} else {
+		LogDecision(client, reliable ? "own cue (unreliable, te_reliable_sound failed)" : "own cue (unreliable)", sound, g_iCueRecipients);
+	}
 }
 
 void LogDecision(int client, const char[] decision, const char[] sample, int numClients) {
