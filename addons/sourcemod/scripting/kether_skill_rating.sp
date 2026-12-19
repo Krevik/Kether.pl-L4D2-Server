@@ -9,9 +9,10 @@
 #include <l4d2_skill_detect>
 #include <readyup>
 
-#define PLUGIN_VERSION "2.5.0"
+#define PLUGIN_VERSION "3.2.1"
 
 #include "kether_skill_rating/globals.sp"
+#include "kether_skill_rating/extra_stats.sp"
 
 public Plugin myinfo =
 {
@@ -92,7 +93,7 @@ public void OnPluginStart()
 	g_CvarWeightBoomerVomitHit = CreateConVar("sm_skill_w_boomer_vomit_hit", "25.0", "Weight per boomer vomit victim (infected side)", FCVAR_NONE, true, 0.0, false);
 	g_CvarWeightBoomerVomitCast = CreateConVar("sm_skill_w_boomer_vomit_cast", "-25.0", "Penalty per boomer vomit cast (infected side). Equal to one hit, so a boomer scores on hits per cast, not on casts", FCVAR_NONE, false, 0.0, false);
 	g_CvarTopListMax = CreateConVar("sm_skill_top_list_max", "100", "How many ranked players the leaderboard loads. The menu pages through them seven at a time", FCVAR_NONE, true, 7.0, false);
-	g_CvarTopMinRounds = CreateConVar("sm_skill_top_min_rounds", "20", "Minimum rounds for KSR top/similar ranking (hard floor 20)", FCVAR_NONE, true, 0.0, false);
+	g_CvarTopMinRounds = CreateConVar("sm_skill_top_min_rounds", "50", "Minimum rounds for KSR top/similar ranking (hard floor 20). Below about 50 rounds the uncertainty is wider than most gaps between neighbours", FCVAR_NONE, true, 0.0, false);
 	g_CvarMixVotePct = CreateConVar("sm_skill_mix_vote_pct", "51", "Percent votes required for skill mix", FCVAR_NONE, true, 1.0, true, 100.0);
 	g_CvarWeightCommonDamage = CreateConVar("sm_skill_w_common_damage", "0.0", "Damage dealt to common infected (0 = already covered by sm_skill_w_common_kills)", FCVAR_NONE, true, 0.0, false);
 	g_CvarWeightWitchKill = CreateConVar("sm_skill_w_witch_kill", "6.0", "Weight for killing a witch without a clean crown", FCVAR_NONE, true, 0.0, false);
@@ -100,12 +101,12 @@ public void OnPluginStart()
 	g_CvarRatingScale = CreateConVar("sm_skill_rating_scale", "1200.0", "KSR points per 1.0 of internal rating. Higher = wider spread between players. Pure presentation: it cannot change the order, only how far apart the numbers look", FCVAR_NONE, true, 50.0, false);
 	g_CvarCarryWeight = CreateConVar("sm_skill_carry_weight", "0.5", "How much of the round score is judged against your own team instead of the server average. 0 = pure absolute score, which drags a good player down whenever his team loses. 1 = pure carry, which stops being comparable between teams", FCVAR_NONE, true, 0.0, true, 1.0);
 	g_CvarRatingEmaMin = CreateConVar("sm_skill_rating_ema", "0.004", "Minimum EMA factor per round. 0.004 is roughly a 500 round memory. A short window tracks form but makes the ranking itself unstable, and form has its own line in the profile", FCVAR_NONE, true, 0.001, true, 1.0);
-	g_CvarRatingShrinkRounds = CreateConVar("sm_skill_rating_shrink", "80", "Rounds of shrinkage towards the average for players with little history. Measured: at 20, players with 25 rounds outranked 700 round regulars", FCVAR_NONE, true, 0.0, false);
+	g_CvarRatingShrinkRounds = CreateConVar("sm_skill_rating_shrink", "40", "Rounds of shrinkage towards the average for players with little history. 40 predicted map results better than 80, and sm_skill_top_min_rounds keeps short histories off the list", FCVAR_NONE, true, 0.0, false);
 	g_CvarBaselineEma = CreateConVar("sm_skill_baseline_ema", "0.003", "EMA factor for the rolling per-side score baseline, applied once per scored player", FCVAR_NONE, true, 0.0001, true, 1.0);
-	g_CvarSeedSurvMean = CreateConVar("sm_skill_seed_surv_mean", "213.0", "Seed value for the survivor raw score baseline", FCVAR_NONE, true, 1.0, false);
-	g_CvarSeedSurvSd = CreateConVar("sm_skill_seed_surv_sd", "142.0", "Seed value for the survivor raw score spread", FCVAR_NONE, true, 1.0, false);
-	g_CvarSeedInfMean = CreateConVar("sm_skill_seed_inf_mean", "130.0", "Seed value for the infected raw score baseline", FCVAR_NONE, true, 1.0, false);
-	g_CvarSeedInfSd = CreateConVar("sm_skill_seed_inf_sd", "84.0", "Seed value for the infected raw score spread", FCVAR_NONE, true, 1.0, false);
+	g_CvarSeedSurvMean = CreateConVar("sm_skill_seed_surv_mean", "205.0", "Seed value for the survivor raw score baseline", FCVAR_NONE, true, 1.0, false);
+	g_CvarSeedSurvSd = CreateConVar("sm_skill_seed_surv_sd", "125.0", "Seed value for the survivor raw score spread", FCVAR_NONE, true, 1.0, false);
+	g_CvarSeedInfMean = CreateConVar("sm_skill_seed_inf_mean", "120.0", "Seed value for the infected raw score baseline", FCVAR_NONE, true, 1.0, false);
+	g_CvarSeedInfSd = CreateConVar("sm_skill_seed_inf_sd", "71.0", "Seed value for the infected raw score spread", FCVAR_NONE, true, 1.0, false);
 	g_CvarWeightDeathCharge = CreateConVar("sm_skill_w_death_charge", "60.0", "Weight per death charge - the highest value single play the infected side has", FCVAR_NONE, true, 0.0, false);
 	g_CvarWeightHunterPounceDmg = CreateConVar("sm_skill_w_hunter_pounce_dmg", "0.5", "Weight per point of damage on a hunter high pounce", FCVAR_NONE, true, 0.0, false);
 	g_CvarWeightJockeyHighPounce = CreateConVar("sm_skill_w_jockey_high_pounce", "20.0", "Weight per jockey high pounce", FCVAR_NONE, true, 0.0, false);
@@ -121,6 +122,19 @@ public void OnPluginStart()
 	g_CvarWeightInfDamageIncapped = CreateConVar("sm_skill_w_inf_damage_incapped", "0.15", "Weight per point of infected damage on an incapped survivor. Low on purpose: it comes off the 300 point bleed-out pool and is worth nothing unless it finishes him", FCVAR_NONE, true, 0.0, false);
 	g_CvarWeightTankDamageRel = CreateConVar("sm_skill_w_tank_damage_rel", "0.62", "Weight per point of standing-survivor damage as tank, counted against what an average tank does per life. Getting the tank is a lottery worth half a standard deviation by itself; this way only playing it better or worse than average counts", FCVAR_NONE, true, 0.0, false);
 	g_CvarSeedTankDmgLife = CreateConVar("sm_skill_seed_tank_dmg_life", "100.0", "Starting value for the standing-survivor damage an average tank does per life, used until the server has learned its own", FCVAR_NONE, true, 0.0, false);
+	g_CvarSurvTimeNorm = CreateConVar("sm_skill_surv_time_norm", "0.5", "How strongly the survivor score is corrected for round length: score * (sm_skill_surv_time_ref / team's mean time alive) ^ this. 0 = raw totals, which pay for the team lasting longer. 1 = a pure rate", FCVAR_NONE, true, 0.0, true, 1.0);
+	g_CvarSurvTimeRef = CreateConVar("sm_skill_surv_time_ref", "370.0", "Mean survivor time alive, in seconds, at which the survivor score is left unchanged", FCVAR_NONE, true, 60.0, false);
+	g_CvarInfLife[ZC_SMOKER] = CreateConVar("sm_skill_w_life_smoker", "-13.5", "Points an average player scores per smoker life, taken off so that the class lottery does not decide the infected score", FCVAR_NONE, false, 0.0, true, 0.0);
+	g_CvarInfLife[ZC_BOOMER] = CreateConVar("sm_skill_w_life_boomer", "-19.0", "Points an average player scores per boomer life, taken off so that the class lottery does not decide the infected score", FCVAR_NONE, false, 0.0, true, 0.0);
+	g_CvarInfLife[ZC_HUNTER] = CreateConVar("sm_skill_w_life_hunter", "-8.5", "Points an average player scores per hunter life, taken off so that the class lottery does not decide the infected score", FCVAR_NONE, false, 0.0, true, 0.0);
+	g_CvarInfLife[ZC_SPITTER] = CreateConVar("sm_skill_w_life_spitter", "-15.5", "Points an average player scores per spitter life, taken off so that the class lottery does not decide the infected score", FCVAR_NONE, false, 0.0, true, 0.0);
+	g_CvarInfLife[ZC_JOCKEY] = CreateConVar("sm_skill_w_life_jockey", "-9.5", "Points an average player scores per jockey life, taken off so that the class lottery does not decide the infected score", FCVAR_NONE, false, 0.0, true, 0.0);
+	g_CvarInfLife[ZC_CHARGER] = CreateConVar("sm_skill_w_life_charger", "-16.0", "Points an average player scores per charger life, taken off so that the class lottery does not decide the infected score", FCVAR_NONE, false, 0.0, true, 0.0);
+	g_CvarInfLifeOffset = CreateConVar("sm_skill_inf_life_offset", "110.0", "Average points the class expectation takes off per round, added back so the infected score keeps its old scale", FCVAR_NONE, true, 0.0, false);
+	g_CvarResultRate = CreateConVar("sm_skill_result_rate", "20.0", "KSR points each player gains or loses when his team beats or misses the expected map margin by a whole map. 0 turns the map-result correction off", FCVAR_NONE, true, 0.0, false);
+	g_CvarResultBoost = CreateConVar("sm_skill_result_new_boost", "2.0", "Extra speed of the map-result correction for players with few maps behind them: 2.0 makes the first map count three times, fading to normal as maps add up (half gone after ten)", FCVAR_NONE, true, 0.0, false);
+	g_CvarResultCap = CreateConVar("sm_skill_result_cap", "200.0", "Largest map-result correction a player can carry, in KSR, either way", FCVAR_NONE, true, 0.0, false);
+	g_CvarResultScale = CreateConVar("sm_skill_result_scale", "875.0", "Mix KSR per head that is worth one whole map of margin. Turns the gap between two teams into the margin expected of them", FCVAR_NONE, true, 50.0, false);
 	g_CvarReadyBalanceInfo = CreateConVar("sm_skill_ready_balance_info", "1", "Announce team KSR balance when the live countdown starts", FCVAR_NONE, true, 0.0, true, 1.0);
 
 	// v2 changed almost every weight default. AutoExecConfig never rewrites values
@@ -158,6 +172,8 @@ public void OnPluginStart()
 	HookEvent("tank_spawn", Event_TankSpawn, EventHookMode_PostNoCopy);
 	HookEvent("charger_impact", Event_ChargerImpact, EventHookMode_Post);
 
+	HookExtraEvents();
+
 	RegConsoleCmd("sm_skill", Command_Skill, "Open KSR (Kether Skill Rating) menu");
 	RegConsoleCmd("sm_myskill", Command_Skill, "Open KSR (Kether Skill Rating) menu");
 	RegConsoleCmd("sm_skilltop", Command_SkillTop, "Show top KSR leaderboard");
@@ -192,6 +208,8 @@ public void OnPluginStart()
 #include "kether_skill_rating/lifecycle.sp"
 
 #include "kether_skill_rating/scoring.sp"
+
+#include "kether_skill_rating/results.sp"
 
 #include "kether_skill_rating/events.sp"
 

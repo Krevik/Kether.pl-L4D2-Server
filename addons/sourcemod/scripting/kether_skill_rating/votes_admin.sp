@@ -148,7 +148,7 @@ void ShowAdminResetPlayerMenu(int client)
 
 	char query[512];
 	Format(query, sizeof(query),
-		"SELECT steamid, last_name, first_name, rating, rating_rounds "
+		"SELECT steamid, last_name, first_name, rating, rating_rounds, result_adj "
 		... "FROM players ORDER BY rating_rounds DESC, rating DESC LIMIT 200;");
 
 	DataPack pack = new DataPack();
@@ -211,7 +211,7 @@ public void SQL_ShowAdminResetPlayersMenu(Database db, DBResultSet results, cons
 		char firstName[MAX_NAME_LENGTH];
 		float rating = results.FetchFloat(3);
 		int rounds = results.FetchInt(4);
-		float ksr = RatingToKSR(rating, rounds);
+		float ksr = RatingToKSR(rating, rounds) + results.FetchFloat(5);
 		results.FetchString(0, steamid, sizeof(steamid));
 		results.FetchString(1, lastName, sizeof(lastName));
 		results.FetchString(2, firstName, sizeof(firstName));
@@ -255,7 +255,7 @@ void ResetPlayerStatsBySteamId(const char[] steamid, int adminClient)
 	g_Db.Query(SQL_ErrorOnly, q1);
 
 	char q2[256];
-	Format(q2, sizeof(q2), "UPDATE players SET total_points=0.0, rounds_played=0, rating=0.0, rating_rounds=0, "
+	Format(q2, sizeof(q2), "UPDATE players SET total_points=0.0, rounds_played=0, rating=0.0, rating_rounds=0, result_adj=0.0, result_maps=0, "
 		... "rating_surv=0.0, rating_surv_rounds=0, rating_inf=0.0, rating_inf_rounds=0 WHERE steamid='%s';", steamid);
 	g_Db.Query(SQL_ErrorOnly, q2);
 

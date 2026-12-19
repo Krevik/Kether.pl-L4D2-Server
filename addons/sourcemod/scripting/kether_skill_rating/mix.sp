@@ -31,6 +31,8 @@ void PerformSkillMix()
 	// from bots, and the game needs a few frames to actually spawn those bots
 	// after the humans leave. Firing all four sb_takecontrol calls in the same
 	// frame is why a mix could silently end up lopsided. One player per tick.
+	RememberMixTeams();
+
 	g_iMixApplyStep = 0;
 	delete g_hMixApplyTimer;
 	g_hMixApplyTimer = CreateTimer(0.3, Timer_ApplyMixStep, _, TIMER_REPEAT | TIMER_FLAG_NO_MAPCHANGE);
@@ -695,28 +697,32 @@ void PrintTeamKsrSummary(int client)
 }
 
 // The gap is shown on the team sums, which is what the mix balances. The win
-// expectation stays an Elo curve on the per-head difference: that is the scale it
-// was checked against (a fitted 401 against the 400 used here), and it keeps a 4v3
-// line-up from reading as a landslide just because one side has an extra player.
+// expectation stays an Elo curve on the per-head difference: that is the scale
+// KSR_WIN_SCALE was fitted on, and it keeps a 4v3 line-up from reading as a
+// landslide just because one side has an extra player.
 void BuildBalanceLine(float sumSurv, int survCount, float sumInf, int infCount, char[] buffer, int size)
 {
 	float perHead = sumSurv / float(survCount) - sumInf / float(infCount);
-	float expSurv = 100.0 / (1.0 + Pow(10.0, -perHead / 400.0));
+	float expSurv = 100.0 * MapWinChance(perHead);
 
 	char gap[16];
 	FloatToStringAbs(sumSurv - sumInf, gap, sizeof(gap));
 
-	if (survCount == infCount)
+	char sides[16];
+	if (survCount != infCount)
 	{
-		Format(buffer, size,
-			"\x04[KSR]\x01 Sum gap \x05%s\x01 | expected \x04%.0f%%\x01 / \x08%.0f%%\x01",
-			gap, expSurv, 100.0 - expSurv);
+		Format(sides, sizeof(sides), " (%dv%d)", survCount, infCount);
 	}
-	else
+
+	Format(buffer, size,
+		"\x04[KSR]\x01 Sum gap \x05%s\x01%s | map \x04%.0f%%\x01 / \x08%.0f%%\x01",
+		gap, sides, expSurv, 100.0 - expSurv);
+
+	// On the finale the map is all that is left.
+	if (!L4D_IsMissionFinalMap())
 	{
-		Format(buffer, size,
-			"\x04[KSR]\x01 Sum gap \x05%s\x01 (%dv%d) | expected \x04%.0f%%\x01 / \x08%.0f%%\x01",
-			gap, survCount, infCount, expSurv, 100.0 - expSurv);
+		float campaign = 100.0 * CampaignWinChance(perHead);
+		Format(buffer, size, "%s | campaign \x04%.0f%%\x01 / \x08%.0f%%\x01", buffer, campaign, 100.0 - campaign);
 	}
 }
 

@@ -6,12 +6,12 @@
 
 // Scoring model revision. Bumped whenever weights or detection semantics change,
 // so rounds from different revisions can be told apart in round_stats.
-#define KSR_SCORING_VERSION 4
+#define KSR_SCORING_VERSION 5
 
 // Bumped whenever a model default changes, because AutoExecConfig will not rewrite
 // values in a config that already exists - a new filename is the only way to make
 // new defaults actually take effect on a server that already ran the old build.
-#define KSR_CONFIG_NAME "kether_skill_rating_v6"
+#define KSR_CONFIG_NAME "kether_skill_rating_v8"
 
 #define TEAM_SPECTATOR 1
 #define TEAM_SURVIVOR 2
@@ -43,6 +43,20 @@
 #define KSR_BASE 1000.0
 #define KSR_Z_CLAMP 3.0
 
+// Per-head gap in mix KSR at which the stronger team is a 10 to 1 favourite.
+// Fitted on 611 maps with the map-result correction included.
+#define KSR_WIN_SCALE 450.0
+
+// The same for a whole campaign. Luck evens out over several maps, so one gap is
+// worth more there. Fitted on 174 runs of two or more maps between the same teams.
+#define KSR_CAMPAIGN_SCALE 375.0
+
+// Maps after which half of sm_skill_result_new_boost has worn off.
+#define KSR_BOOST_HALF 10.0
+
+// Largest team the map-result tracker keeps a roster for.
+#define KSR_ROSTER_MAX 8
+
 // EMA factor per tank life for the "average tank" reference that tank damage is
 // judged against. About fifty tank lives of memory.
 #define KSR_TANK_BASE_EMA 0.02
@@ -73,7 +87,7 @@ stock float FloatClamp(float value, float minVal, float maxVal)
 // Every scored component, so the "where do my points come from" screen covers the
 // whole model rather than a hand-picked sample of it. Adding a weight to
 // ComputeRawRoundScore means adding a line to RegisterStats() as well.
-#define KSR_MAX_STATS 64
+#define KSR_MAX_STATS 80
 #define KSR_CATEGORIES 12
 
 enum struct KsrStat
@@ -201,6 +215,14 @@ ConVar g_CvarMixLowCompress;
 ConVar g_CvarWeightInfDamageIncapped;
 ConVar g_CvarWeightTankDamageRel;
 ConVar g_CvarSeedTankDmgLife;
+ConVar g_CvarSurvTimeNorm;
+ConVar g_CvarSurvTimeRef;
+ConVar g_CvarInfLife[ZC_CHARGER + 1];
+ConVar g_CvarInfLifeOffset;
+ConVar g_CvarResultRate;
+ConVar g_CvarResultCap;
+ConVar g_CvarResultBoost;
+ConVar g_CvarResultScale;
 
 bool g_bRoundActive = false;
 bool g_bRoundFinalized = false;
@@ -216,6 +238,27 @@ int g_iRoundsPlayed[MAXPLAYERS + 1];
 // New rating model: EMA of per-round z-scores, centred on 0.
 float g_fRating[MAXPLAYERS + 1];
 int g_iRatingRounds[MAXPLAYERS + 1];
+
+// Map-result correction, in KSR points: how much better or worse this player's
+// teams do than the round stats say they should. See results.sp.
+float g_fResultAdj[MAXPLAYERS + 1];
+int g_iResultMaps[MAXPLAYERS + 1];
+
+// First half of the map being played, kept until the second half settles it.
+// Team A is the side that played survivors first.
+bool g_bHalfStored = false;
+bool g_bMapEnding = false;
+char g_sHalfMap[64];
+char g_sHalfTeamA[KSR_ROSTER_MAX][32];
+char g_sHalfTeamB[KSR_ROSTER_MAX][32];
+int g_iHalfTeamA = 0;
+int g_iHalfTeamB = 0;
+float g_fHalfScoreA = 0.0;
+float g_fHalfGap = 0.0;
+int g_iHalfMixed = 0;
+
+// Steam ids of the last mix that was applied, so a map can be logged as mixed.
+char g_sMixTeam[2][KSR_ROSTER_MAX * 33 + 2];
 
 // The profile query is asynchronous. Until it lands the in-memory rating is a
 // zero placeholder, and writing that back would erase the player's real history.

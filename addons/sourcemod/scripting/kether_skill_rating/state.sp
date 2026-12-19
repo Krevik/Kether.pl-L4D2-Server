@@ -6,6 +6,8 @@
 void ResetRatingCache(int client)
 {
 	g_fRating[client] = 0.0;
+	g_fResultAdj[client] = 0.0;
+	g_iResultMaps[client] = 0;
 	g_iRatingRounds[client] = 0;
 	g_fLastRoundZ[client] = 0.0;
 	g_bProfileLoaded[client] = false;
@@ -25,6 +27,7 @@ void ResetRoundStats(int client)
 		return;
 	}
 
+	ResetExtraStats(client);
 	g_iDamageAsInfected[client] = 0;
 	g_iDamageAsSurvivor[client] = 0;
 	g_iCommonDamageAsSurvivor[client] = 0;

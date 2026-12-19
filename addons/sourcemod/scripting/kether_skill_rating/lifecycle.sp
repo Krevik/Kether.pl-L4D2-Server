@@ -8,6 +8,12 @@ public void OnMapStart()
 	GetCurrentMap(g_sMapName, sizeof(g_sMapName));
 }
 
+// After the configs, so the weights are the ones the server really runs.
+public void OnConfigsExecuted()
+{
+	WriteStatInfo();
+}
+
 public void OnAllPluginsLoaded()
 {
 	g_bReadyUpAvailable = LibraryExists("readyup");
@@ -35,8 +41,14 @@ public void OnLibraryRemoved(const char[] name)
 
 public void OnMapEnd()
 {
+	// A round cut short by a map change is still scored, but says nothing about
+	// which team was going to win the map.
+	g_bMapEnding = true;
 	FinalizeRoundIfNeeded();
+	g_bMapEnding = false;
+	g_bHalfStored = false;
 	delete g_hFlowTimer;
+	delete g_hExtraTimer;
 	delete g_hMixApplyTimer;
 	delete g_hReadyFooterTimer;
 }
@@ -100,6 +112,7 @@ public void OnRatingEnabledChanged(ConVar convar, const char[] oldValue, const c
 	g_iLastHumanTank = 0;
 	g_fTankHoldStart = 0.0;
 	delete g_hFlowTimer;
+	delete g_hExtraTimer;
 }
 
 public void Event_RoundStart(Event event, const char[] name, bool dontBroadcast)
@@ -136,6 +149,7 @@ public void Event_RoundStart(Event event, const char[] name, bool dontBroadcast)
 
 	delete g_hFlowTimer;
 	g_hFlowTimer = CreateTimer(1.0, Timer_FlowSnapshot, _, TIMER_REPEAT | TIMER_FLAG_NO_MAPCHANGE);
+	StartExtraTimer();
 }
 
 public Action Timer_FlowSnapshot(Handle timer)

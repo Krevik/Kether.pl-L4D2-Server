@@ -181,6 +181,7 @@ public void L4D_OnMaterializeFromGhost(int client)
 	if (zc >= ZC_SMOKER && zc <= ZC_CHARGER)
 	{
 		g_iClassSpawns[zc][client]++;
+		XsSpawned(client);
 	}
 }
 
@@ -215,6 +216,7 @@ void StartTankHold(int client)
 	{
 		g_iTankLives[client]++;
 	}
+	XsBecameTank(client);
 	g_iCurrentTank = client;
 	g_iLastHumanTank = client;
 	g_fTankHoldStart = GetEngineTime();

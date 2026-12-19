@@ -27,6 +27,8 @@ public void Event_PlayerHurt(Event event, const char[] name, bool dontBroadcast)
 	{
 		if (IsValidClient(victim) && GetClientTeam(victim) == TEAM_SURVIVOR)
 		{
+			XsCommonDamage(victim, event.GetInt("attackerentid"), damage);
+
 			int spitter = g_iLastSpitterForVictim[victim];
 			if (spitter > 0 && (GetEngineTime() - g_fLastSpitTime[victim]) <= SPIT_SETUP_WINDOW)
 			{
@@ -50,6 +52,7 @@ public void Event_PlayerHurt(Event event, const char[] name, bool dontBroadcast)
 			}
 
 			g_iDamageAsInfected[attacker] += damage;
+			XsStillUseful(attacker);
 			AddPinDpsAssist(attacker, victim, damage);
 
 			int zClassAtt = GetEntProp(attacker, Prop_Send, "m_zombieClass");
@@ -60,6 +63,11 @@ public void Event_PlayerHurt(Event event, const char[] name, bool dontBroadcast)
 			char hurtWeapon[32];
 			event.GetString("weapon", hurtWeapon, sizeof(hurtWeapon));
 			int logClass = StrEqual(hurtWeapon, "insect_swarm", false) ? ZC_SPITTER : zClassAtt;
+			XsDamageTaken(victim, damage, logClass == ZC_TANK);
+			if (StrEqual(hurtWeapon, "insect_swarm", false))
+			{
+				XsSpitDamage(victim, damage);
+			}
 			if (logClass == ZC_TANK)
 			{
 				g_iDamageAsTank[attacker] += damage;
@@ -189,8 +197,10 @@ public void Event_PlayerHurt(Event event, const char[] name, bool dontBroadcast)
 	if (IsValidClient(victim) && GetClientTeam(victim) == TEAM_INFECTED)
 	{
 		g_iDamageAsSurvivor[attacker] += damage;
-
 		int zClass = GetEntProp(victim, Prop_Send, "m_zombieClass");
+		XsBulletHit(attacker, event.GetInt("type"), zClass != ZC_TANK, hitgroup == 1);
+		XsInfectedHurt(victim);
+		XsReacted(attacker, victim);
 		if (zClass == ZC_TANK)
 		{
 			g_iTankDamageAsSurvivor[attacker] += damage;
@@ -225,6 +235,8 @@ public void Event_InfectedHurt(Event event, const char[] name, bool dontBroadcas
 	{
 		return;
 	}
+
+	XsBulletHit(attacker, event.GetInt("type"), false, false);
 
 	// infected_hurt fires for common infected as well as for the witch. Splitting
 	// them keeps horde clearing out of the witch damage bucket.
@@ -310,6 +322,7 @@ public void Event_PlayerBoomed(Event event, const char[] name, bool dontBroadcas
 	}
 	g_iLastBoomerForVictim[victim] = boomer;
 	g_fLastBoomTime[victim] = GetEngineTime();
+	XsBoomed(victim);
 }
 
 public void Event_ReviveSuccess(Event event, const char[] name, bool dontBroadcast)
@@ -378,6 +391,10 @@ public void Event_HealSuccess(Event event, const char[] name, bool dontBroadcast
 		{
 			g_iTankPlayActions[healer]++;
 		}
+	}
+	else if (subject == healer)
+	{
+		XsMedkitUsed(healer);
 	}
 	g_bHealStartedToOther[healer] = false;
 }
@@ -612,6 +629,11 @@ public void Event_PlayerDeath(Event event, const char[] name, bool dontBroadcast
 		}
 	}
 
+	if (IsValidClient(victim) && GetClientTeam(victim) == TEAM_INFECTED)
+	{
+		XsInfectedDied(victim, attacker, GetEntProp(victim, Prop_Send, "m_zombieClass") == ZC_TANK);
+	}
+
 	// Charger lethal synergy assist window
 	if (IsValidHuman(attacker) && GetClientTeam(attacker) == TEAM_INFECTED)
 	{
@@ -689,6 +711,7 @@ public void OnBoomerVomitLanded(int boomer, int amount)
 	if (IsValidHuman(boomer) && GetClientTeam(boomer) == TEAM_INFECTED)
 	{
 		g_iBoomerVomitHits[boomer] += amount;
+		XsStillUseful(boomer);
 	}
 
 	// If boomer already dead and recently killed by a survivor, treat as splash pop.
@@ -712,6 +735,7 @@ public void OnSpecialClear(int clearer, int pinner, int pinvictim, int zombieCla
 	if (GetClientTeam(clearer) == TEAM_SURVIVOR)
 	{
 		g_iSpecialClears[clearer]++;
+		XsCleared(clearer, pinner, pinvictim, zombieClass, timeA, timeB);
 		if (clearer != pinvictim)
 		{
 			g_iRescuesFromSpecial[clearer]++;
@@ -842,6 +866,7 @@ public void OnBoomerPop(int survivor, int boomer, int shoveCount, float timeAliv
 	if (GetClientTeam(survivor) == TEAM_SURVIVOR)
 	{
 		g_iBoomerPopsNoVomit[survivor]++;
+		XsBoomerPopped(survivor, boomer, timeAlive);
 		if (IsTankInPlayActive())
 		{
 			g_iTankPlayActions[survivor]++;
@@ -862,6 +887,7 @@ public void OnSpecialShoved(int survivor, int infected, int zombieClass)
 	}
 
 	g_iShoveSI[survivor]++;
+	XsReacted(survivor, infected);
 
 	// A shove that interrupts an active pin is worth far more than a poke at a
 	// specials that was not doing anything. The jockey bonus itself is credited

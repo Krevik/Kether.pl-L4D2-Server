@@ -143,6 +143,8 @@ void CreateTables()
 	EnsureColumn("players", "last_name", "TEXT NOT NULL DEFAULT ''");
 	EnsureColumn("players", "rating", "REAL NOT NULL DEFAULT 0.0");
 	EnsureColumn("players", "rating_rounds", "INTEGER NOT NULL DEFAULT 0");
+	EnsureColumn("players", "result_adj", "REAL NOT NULL DEFAULT 0.0");
+	EnsureColumn("players", "result_maps", "INTEGER NOT NULL DEFAULT 0");
 	EnsureColumn("players", "rating_surv", "REAL NOT NULL DEFAULT 0.0");
 	EnsureColumn("players", "rating_surv_rounds", "INTEGER NOT NULL DEFAULT 0");
 	EnsureColumn("players", "rating_inf", "REAL NOT NULL DEFAULT 0.0");
@@ -190,6 +192,7 @@ void CreateTables()
 	EnsureColumn("round_stats", "half_tank_passes", "INTEGER NOT NULL DEFAULT 0");
 	EnsureColumn("round_stats", "half_tank_kills", "INTEGER NOT NULL DEFAULT 0");
 	EnsureColumn("round_stats", "half_witch_bonus", "INTEGER NOT NULL DEFAULT 0");
+	EnsureExtraColumns();
 
 	Format(query, sizeof(query),
 		"CREATE TABLE IF NOT EXISTS baselines ("
@@ -197,6 +200,38 @@ void CreateTables()
 		... "mean REAL NOT NULL DEFAULT 0.0, "
 		... "sd REAL NOT NULL DEFAULT 1.0, "
 		... "samples INTEGER NOT NULL DEFAULT 0"
+		... ");");
+	g_Db.Query(SQL_ErrorOnly, query);
+
+	// One row per finished map: who played whom, what the mix numbers expected and
+	// what happened. mixed is 1 when the teams were the ones a KSR mix set up, 0 when
+	// they were not, and -1 on rows rebuilt from older history.
+	Format(query, sizeof(query),
+		"CREATE TABLE IF NOT EXISTS map_results ("
+		... "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+		... "ts INTEGER NOT NULL DEFAULT (strftime('%%s', 'now')), "
+		... "map_name TEXT NOT NULL DEFAULT '', "
+		... "team_a TEXT NOT NULL DEFAULT '', "
+		... "team_b TEXT NOT NULL DEFAULT '', "
+		... "ksr_gap REAL NOT NULL DEFAULT 0.0, "
+		... "win_chance_a REAL NOT NULL DEFAULT 0.5, "
+		... "score_a REAL NOT NULL DEFAULT 0.0, "
+		... "score_b REAL NOT NULL DEFAULT 0.0, "
+		... "margin REAL NOT NULL DEFAULT 0.0, "
+		... "mixed INTEGER NOT NULL DEFAULT -1, "
+		... "scoring_version INTEGER NOT NULL DEFAULT 0"
+		... ");");
+	g_Db.Query(SQL_ErrorOnly, query);
+
+	// Which round_stats columns count towards KSR and which are only collected:
+	// SELECT stat FROM stat_info WHERE in_ksr=0;
+	Format(query, sizeof(query),
+		"CREATE TABLE IF NOT EXISTS stat_info ("
+		... "stat TEXT PRIMARY KEY, "
+		... "label TEXT NOT NULL DEFAULT '', "
+		... "side TEXT NOT NULL DEFAULT '', "
+		... "in_ksr INTEGER NOT NULL DEFAULT 0, "
+		... "weight REAL NOT NULL DEFAULT 0.0"
 		... ");");
 	g_Db.Query(SQL_ErrorOnly, query);
 

@@ -14,6 +14,7 @@ void FinalizeRoundIfNeeded()
 	g_bRoundActive = false;
 
 	delete g_hFlowTimer;
+	CloseExtraStats();
 
 	if (!IsRoundEligibleForStats())
 	{
@@ -53,9 +54,14 @@ void FinalizeRoundIfNeeded()
 		g_fTankDmgRel[i] = float(g_iTankDamageUpright[i]) - g_fTankBaseLife * float(g_iTankLives[i]);
 	}
 
+	// Uses the ratings as they stood before this round, so it has to run first.
+	TrackMapResult();
+
 	float rawScore[MAXPLAYERS + 1];
 	float teamRawSum[4];
 	int teamCount[4];
+	float survTime = 0.0;
+	int survCounted = 0;
 
 	for (int t = 0; t < 4; t++)
 	{
@@ -83,9 +89,35 @@ void FinalizeRoundIfNeeded()
 			g_fSurvivalTime[i] += GetEngineTime() - g_fLifeStart[i];
 		}
 
+		if (team == TEAM_SURVIVOR)
+		{
+			survTime += g_fSurvivalTime[i];
+			survCounted++;
+		}
+	}
+
+	float survFactor = SurvivorTimeFactor((survCounted > 0) ? (survTime / float(survCounted)) : 0.0);
+
+	for (int i = 1; i <= MaxClients; i++)
+	{
+		if (!IsValidHuman(i) || !g_bWasLive[i] || !g_bProfileLoaded[i])
+		{
+			continue;
+		}
+
+		int team = GetClientTeam(i);
+		if (team != TEAM_SURVIVOR && team != TEAM_INFECTED)
+		{
+			continue;
+		}
+
 		UpdateZeroFFBonus(i, team);
 
 		rawScore[i] = ComputeRawRoundScore(i, team);
+		if (team == TEAM_SURVIVOR)
+		{
+			rawScore[i] *= survFactor;
+		}
 		teamRawSum[team] += rawScore[i];
 		teamCount[team]++;
 	}
@@ -158,6 +190,27 @@ void FinalizeRoundIfNeeded()
 
 	g_bRoundLive = false;
 	g_bPaused = false;
+}
+
+// Survivor totals grow with the length of the round, so two equal players a team
+// apart used to score differently only because one team lasted longer. Taking the
+// square root of the length out, judged on the whole team's time so that dying
+// early earns nobody a better rate, predicted map results slightly better than raw
+// totals both on the maps it was chosen on and on the later ones it was checked on.
+float SurvivorTimeFactor(float meanTime)
+{
+	float power = g_CvarSurvTimeNorm.FloatValue;
+	if (power <= 0.0 || meanTime <= 0.0)
+	{
+		return 1.0;
+	}
+
+	if (meanTime < 60.0)
+	{
+		meanTime = 60.0;
+	}
+
+	return Pow(g_CvarSurvTimeRef.FloatValue / meanTime, power);
 }
 
 void UpdateZeroFFBonus(int client, int team)
@@ -273,6 +326,16 @@ float ComputeRawRoundScore(int client, int team)
 
 	if (team == TEAM_INFECTED)
 	{
+		// What an average player would have scored with the classes this one was
+		// dealt. A boomer life is worth twice a hunter life, and who gets which is
+		// luck; a long round also means more lives, which used to pay the infected
+		// for failing to stop the survivors.
+		score += g_CvarInfLifeOffset.FloatValue;
+		for (int zc = ZC_SMOKER; zc <= ZC_CHARGER; zc++)
+		{
+			score += float(g_iClassSpawns[zc][client]) * g_CvarInfLife[zc].FloatValue;
+		}
+
 		score += float(g_iSiDamageUpright[client]) * g_CvarWeightInfDamage.FloatValue;
 		score += float(g_iDamageOnIncapped[client]) * g_CvarWeightInfDamageIncapped.FloatValue;
 		score += g_fTankDmgRel[client] * g_CvarWeightTankDamageRel.FloatValue;

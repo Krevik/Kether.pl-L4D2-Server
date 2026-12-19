@@ -48,7 +48,7 @@ void LoadPlayerProfile(int client)
 	char qLoad[256];
 	Format(qLoad, sizeof(qLoad),
 		"SELECT total_points, rounds_played, first_name, last_name, rating, rating_rounds, "
-		... "rating_surv, rating_surv_rounds, rating_inf, rating_inf_rounds "
+		... "rating_surv, rating_surv_rounds, rating_inf, rating_inf_rounds, result_adj, result_maps "
 		... "FROM players WHERE steamid='%s';", steamid);
 	DataPack pack = new DataPack();
 	pack.WriteCell(GetClientUserId(client));
@@ -90,6 +90,8 @@ public void SQL_LoadPlayerProfile(Database db, DBResultSet results, const char[]
 	g_iRatingSideRounds[TEAM_SURVIVOR][client] = results.FetchInt(7);
 	g_fRatingSide[TEAM_INFECTED][client] = results.FetchFloat(8);
 	g_iRatingSideRounds[TEAM_INFECTED][client] = results.FetchInt(9);
+	g_fResultAdj[client] = results.FetchFloat(10);
+	g_iResultMaps[client] = results.FetchInt(11);
 	g_bProfileLoaded[client] = true;
 
 	// The rating only exists once this query returns, so the redraw triggered by
@@ -254,6 +256,7 @@ void SaveRoundAndUpdatePlayer(int client, int team, float rawScore, float awarde
 	g_iHalfTankKills,
 	g_iHalfWitchBonus);
 	g_Db.Query(SQL_ErrorOnly, qRound);
+	SaveExtraStats(client, steamid);
 
 	g_fTotalPoints[client] += awarded;
 	g_iRoundsPlayed[client]++;

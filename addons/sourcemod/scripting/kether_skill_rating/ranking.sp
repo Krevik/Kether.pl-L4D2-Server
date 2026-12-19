@@ -17,14 +17,14 @@ void RequestTopMenu(int client, int limit, int minRounds, bool showBackButton)
 {
 	char query[512];
 	Format(query, sizeof(query),
-		"SELECT last_name, first_name, rating, rating_rounds, steamid "
+		"SELECT last_name, first_name, rating, rating_rounds, steamid, result_adj "
 		... "FROM players WHERE rating_rounds >= %d "
 		// Order by the value that is actually shown. Sorting on the bare rating puts
 		// thin-history players above their own displayed KSR, because shrinkage pulls
 		// the number down after the sort has already happened.
-		... "ORDER BY (rating * rating_rounds / (rating_rounds + %.4f)) DESC, rating_rounds DESC "
+		... "ORDER BY ((rating * rating_rounds / (rating_rounds + %.4f)) * %.4f + result_adj) DESC, rating_rounds DESC "
 		... "LIMIT %d;",
-		minRounds, g_CvarRatingShrinkRounds.FloatValue, limit);
+		minRounds, g_CvarRatingShrinkRounds.FloatValue, g_CvarRatingScale.FloatValue, limit);
 
 	DataPack pack = new DataPack();
 	pack.WriteCell(client);
@@ -60,10 +60,10 @@ void RequestSimilarityMenu(int client, int target, bool showBackButton)
 	int minRounds = GetTopMinRounds();
 	char query[512];
 	Format(query, sizeof(query),
-		"SELECT steamid, last_name, first_name, rating, rating_rounds, rating AS score "
+		"SELECT steamid, last_name, first_name, rating, rating_rounds, result_adj "
 		... "FROM players WHERE rating_rounds >= %d "
-		... "ORDER BY (rating * rating_rounds / (rating_rounds + %.4f)) DESC, rating_rounds DESC;",
-		minRounds, g_CvarRatingShrinkRounds.FloatValue);
+		... "ORDER BY ((rating * rating_rounds / (rating_rounds + %.4f)) * %.4f + result_adj) DESC, rating_rounds DESC;",
+		minRounds, g_CvarRatingShrinkRounds.FloatValue, g_CvarRatingScale.FloatValue);
 
 	DataPack pack = new DataPack();
 	pack.WriteCell(client);
@@ -136,8 +136,10 @@ public void SQL_ShowTop(Database db, DBResultSet results, const char[] error, Da
 		rank++;
 
 		char line[192];
-		Format(line, sizeof(line), "#%d %s | KSR %.0f | %d rounds",
-			rank, name, RatingToKSR(rating, rounds), rounds);
+		char ksr[32];
+		FormatKSRWithConfidence(rating, rounds, results.FetchFloat(5), ksr, sizeof(ksr));
+		Format(line, sizeof(line), "#%d %s | KSR %s | %d rounds",
+			rank, name, ksr, rounds);
 		menu.AddItem(steamid, line);
 	}
 
@@ -243,6 +245,7 @@ public void SQL_ShowRankNeighbors(Database db, DBResultSet results, const char[]
 	char rankSteamid[SKILL_RANK_LIST_MAX][32];
 	char rankName[SKILL_RANK_LIST_MAX][MAX_NAME_LENGTH * 2];
 	float rankAvg[SKILL_RANK_LIST_MAX];
+	float rankAdj[SKILL_RANK_LIST_MAX];
 	int rankRounds[SKILL_RANK_LIST_MAX];
 	int rankCount = 0;
 
@@ -253,9 +256,9 @@ public void SQL_ShowRankNeighbors(Database db, DBResultSet results, const char[]
 		results.FetchString(0, rankSteamid[rankCount], sizeof(rankSteamid[]));
 		results.FetchString(1, lastName, sizeof(lastName));
 		results.FetchString(2, firstName, sizeof(firstName));
-		results.FetchFloat(3); // total_points (unused here)
+		rankAvg[rankCount] = results.FetchFloat(3);
 		rankRounds[rankCount] = results.FetchInt(4);
-		rankAvg[rankCount] = results.FetchFloat(5);
+		rankAdj[rankCount] = results.FetchFloat(5);
 
 		if (rankRounds[rankCount] < minRounds)
 		{
@@ -328,11 +331,11 @@ public void SQL_ShowRankNeighbors(Database db, DBResultSet results, const char[]
 		char ksr[32];
 		if (self)
 		{
-			FormatKSRWithConfidence(rankAvg[i], rankRounds[i], ksr, sizeof(ksr));
+			FormatKSRWithConfidence(rankAvg[i], rankRounds[i], rankAdj[i], ksr, sizeof(ksr));
 		}
 		else
 		{
-			FormatKSRValue(rankAvg[i], rankRounds[i], ksr, sizeof(ksr));
+			FormatKSRValue(rankAvg[i], rankRounds[i], rankAdj[i], ksr, sizeof(ksr));
 		}
 
 		char line[192];

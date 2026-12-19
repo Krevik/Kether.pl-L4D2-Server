@@ -39,17 +39,18 @@ float GetKSRConfidence(int rounds)
 		effective = cap;
 	}
 
-	return g_CvarRatingScale.FloatValue / SquareRoot(effective);
+	// Shrinkage narrows the number as well as pulling it in, so it counts here too.
+	return g_CvarRatingScale.FloatValue / SquareRoot(effective + g_CvarRatingShrinkRounds.FloatValue);
 }
 
-void FormatKSRValue(float rating, int rounds, char[] buffer, int size)
+void FormatKSRValue(float rating, int rounds, float adj, char[] buffer, int size)
 {
-	Format(buffer, size, "%.0f", RatingToKSR(rating, rounds));
+	Format(buffer, size, "%.0f", RatingToKSR(rating, rounds) + adj);
 }
 
-void FormatKSRWithConfidence(float rating, int rounds, char[] buffer, int size)
+void FormatKSRWithConfidence(float rating, int rounds, float adj, char[] buffer, int size)
 {
-	Format(buffer, size, "%.0f (+/-%.0f)", RatingToKSR(rating, rounds), GetKSRConfidence(rounds));
+	Format(buffer, size, "%.0f (+/-%.0f)", RatingToKSR(rating, rounds) + adj, GetKSRConfidence(rounds));
 }
 
 // The number the mix balances on. Shrunk, so an unknown player is treated as an
@@ -82,12 +83,12 @@ float MixRatingToKSR(float rating, int rounds)
 
 float GetMixRating(int client)
 {
-	return MixRatingToKSR(g_fRating[client], g_iRatingRounds[client]);
+	return MixRatingToKSR(g_fRating[client], g_iRatingRounds[client]) + g_fResultAdj[client];
 }
 
 float GetSideMixRating(int client, int team)
 {
-	return MixRatingToKSR(g_fRatingSide[team][client], g_iRatingSideRounds[team][client]);
+	return MixRatingToKSR(g_fRatingSide[team][client], g_iRatingSideRounds[team][client]) + g_fResultAdj[client];
 }
 
 bool IsValidClient(int client)

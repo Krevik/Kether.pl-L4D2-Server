@@ -41,6 +41,17 @@ public Action Timer_WarnStaleConfig(Handle timer)
 	CheckModelCvar(g_CvarMixShrink, mismatches);
 	CheckModelCvar(g_CvarWeightInfDamageIncapped, mismatches);
 	CheckModelCvar(g_CvarWeightTankDamageRel, mismatches);
+	CheckModelCvar(g_CvarSurvTimeNorm, mismatches);
+	CheckModelCvar(g_CvarSurvTimeRef, mismatches);
+	CheckModelCvar(g_CvarInfLifeOffset, mismatches);
+	for (int zc = ZC_SMOKER; zc <= ZC_CHARGER; zc++)
+	{
+		CheckModelCvar(g_CvarInfLife[zc], mismatches);
+	}
+	CheckModelCvar(g_CvarResultRate, mismatches);
+	CheckModelCvar(g_CvarResultCap, mismatches);
+	CheckModelCvar(g_CvarResultBoost, mismatches);
+	CheckModelCvar(g_CvarResultScale, mismatches);
 
 	if (mismatches > 0)
 	{
@@ -134,4 +145,69 @@ void RegisterStats()
 	RegisterStat("Damage on standing", "dmg_si_upright", TEAM_INFECTED, 11, g_CvarWeightInfDamage, false);
 	RegisterStat("Damage on downed", "dmg_on_incapped", TEAM_INFECTED, 11, g_CvarWeightInfDamageIncapped, false);
 	RegisterStat("Tank vs average tank", "tank_dmg_rel", TEAM_INFECTED, 10, g_CvarWeightTankDamageRel, false);
+	RegisterStat("Smoker lives (par)", "spawns_smoker", TEAM_INFECTED, 11, g_CvarInfLife[ZC_SMOKER], true);
+	RegisterStat("Boomer lives (par)", "spawns_boomer", TEAM_INFECTED, 11, g_CvarInfLife[ZC_BOOMER], true);
+	RegisterStat("Hunter lives (par)", "spawns_hunter", TEAM_INFECTED, 11, g_CvarInfLife[ZC_HUNTER], true);
+	RegisterStat("Spitter lives (par)", "spawns_spitter", TEAM_INFECTED, 11, g_CvarInfLife[ZC_SPITTER], true);
+	RegisterStat("Jockey lives (par)", "spawns_jockey", TEAM_INFECTED, 11, g_CvarInfLife[ZC_JOCKEY], true);
+	RegisterStat("Charger lives (par)", "spawns_charger", TEAM_INFECTED, 11, g_CvarInfLife[ZC_CHARGER], true);
+}
+
+// Older columns that are recorded but belong to no weight at all.
+char g_sLoggedOnly[][] = {
+	"dmg_as_tank", "inf_incaps", "inf_kills", "pins_landed", "got_skeeted", "got_deadstopped", "got_popped",
+	"got_leveled", "got_tongue_cut", "dmg_smoker", "dmg_boomer", "dmg_hunter", "dmg_spitter", "dmg_jockey",
+	"dmg_charger", "kill_flow_denied", "big_hit_assists", "incaps_taken", "ff_taken"
+};
+
+// The last two of that list are the survivor ones.
+#define KSR_LOGGED_SURVIVOR 2
+
+// Rebuilt on every plugin load, so it cannot drift from the weights in use.
+void WriteStatInfo()
+{
+	static bool written = false;
+	if (written || g_Db == null)
+	{
+		return;
+	}
+	written = true;
+
+	char query[256];
+	Transaction txn = new Transaction();
+	txn.AddQuery("DELETE FROM stat_info;");
+
+	for (int i = 0; i < g_iStatCount; i++)
+	{
+		float weight = g_Stats[i].weight.FloatValue;
+
+		// No weight of its own, but the survivor score is corrected by it.
+		bool counts = weight != 0.0
+			|| (StrEqual(g_Stats[i].column, "survival_time") && g_CvarSurvTimeNorm.FloatValue > 0.0);
+
+		Format(query, sizeof(query), "INSERT OR REPLACE INTO stat_info VALUES ('%s', '%s', '%s', %d, %.4f);",
+			g_Stats[i].column, g_Stats[i].label, (g_Stats[i].side == TEAM_SURVIVOR) ? "survivor" : "infected", counts ? 1 : 0, weight);
+		txn.AddQuery(query);
+	}
+
+	for (int i = 0; i < sizeof(g_sLoggedOnly); i++)
+	{
+		Format(query, sizeof(query), "INSERT OR REPLACE INTO stat_info VALUES ('%s', '', '%s', 0, 0.0);",
+			g_sLoggedOnly[i], (i >= sizeof(g_sLoggedOnly) - KSR_LOGGED_SURVIVOR) ? "survivor" : "infected");
+		txn.AddQuery(query);
+	}
+
+	for (int s = 0; s < view_as<int>(XS_COUNT); s++)
+	{
+		Format(query, sizeof(query), "INSERT OR REPLACE INTO stat_info VALUES ('%s', '', '%s', 0, 0.0);",
+			g_sExtraColumn[s], (s < view_as<int>(XS_PinTime)) ? "survivor" : "infected");
+		txn.AddQuery(query);
+	}
+
+	g_Db.Execute(txn, INVALID_FUNCTION, SQL_StatInfoFailed);
+}
+
+public void SQL_StatInfoFailed(Database db, any data, int numQueries, const char[] error, int failIndex, any[] queryData)
+{
+	LogError("[SkillRating] stat_info update failed at query %d: %s", failIndex, error);
 }

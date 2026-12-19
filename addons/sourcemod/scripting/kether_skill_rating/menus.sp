@@ -103,7 +103,7 @@ public void SQL_ShowProfileCard(Database db, DBResultSet results, const char[] e
 	char line[256];
 	char ksr[32];
 
-	FormatKSRWithConfidence(g_fRating[target], g_iRatingRounds[target], ksr, sizeof(ksr));
+	FormatKSRWithConfidence(g_fRating[target], g_iRatingRounds[target], g_fResultAdj[target], ksr, sizeof(ksr));
 	Format(line, sizeof(line), "KSR: %s   |   %d rated rounds", ksr, g_iRatingRounds[target]);
 	menu.AddItem("x", line, ITEMDRAW_DISABLED);
 
@@ -114,7 +114,11 @@ public void SQL_ShowProfileCard(Database db, DBResultSet results, const char[] e
 		menu.AddItem("x", line, ITEMDRAW_DISABLED);
 	}
 
-	menu.AddItem("x", "--- By side ---", ITEMDRAW_DISABLED);
+	Format(line, sizeof(line), "From map results: %s%.0f   (%d maps)",
+		(g_fResultAdj[target] >= 0.0) ? "+" : "", g_fResultAdj[target], g_iResultMaps[target]);
+	menu.AddItem("x", line, ITEMDRAW_DISABLED);
+
+	menu.AddItem("x", "--- By side, round stats only ---", ITEMDRAW_DISABLED);
 	Format(line, sizeof(line), "Survivor: %.0f   (%d rounds)",
 		GetSideKSR(target, TEAM_SURVIVOR), g_iRatingSideRounds[TEAM_SURVIVOR][target]);
 	menu.AddItem("x", line, ITEMDRAW_DISABLED);
@@ -252,7 +256,11 @@ void RequestBreakdown(int client, const char[] steamid, const char[] displayName
 	cols[0] = '\0';
 	for (int i = 0; i < g_iStatCount; i++)
 	{
-		Format(cols, sizeof(cols), "%s, AVG(%s)", cols, g_Stats[i].column);
+		// Not recorded before scoring version 4. Averaging the empty years in would
+		// shrink them for everybody, veterans the most.
+		bool recent = StrContains(g_Stats[i].column, "spawns_") == 0 || StrEqual(g_Stats[i].column, "dmg_on_incapped")
+			|| StrEqual(g_Stats[i].column, "tank_dmg_rel");
+		Format(cols, sizeof(cols), recent ? "%s, AVG(CASE WHEN scoring_version>=4 THEN %s END)" : "%s, AVG(%s)", cols, g_Stats[i].column);
 	}
 
 	char query[12288];
